@@ -1017,7 +1017,9 @@
     const isDirector = () => getUserRole(state.currentUser) === 'director';
     const hasAllAccess = () => isAdmin() || isDirector();
     const canEditSchedule = () => !!state.currentUser && !hasAllAccess();
-    const canEditOrg = () => !!state.currentUser && !isDirector();
+    const canEditOrgStructure = () => !!state.currentUser && isAdmin();
+    const canEditMembers = () => !!state.currentUser && !isDirector();
+    const canEditOrg = () => canEditMembers();
 
     async function hashPw(pw) {
       const txt = String(pw ?? '');
@@ -2604,44 +2606,49 @@
     const applyOrgZoom = () => { els.orgChartContainer.style.transform = `scale(${state.orgZoom / 100})`; els.btnOrgZoomReset.textContent = `${state.orgZoom}%`; };
 
     function renderOrgChartModal() {
-      const teams = accessibleTeams(), members = accessibleMembers(), editable = canEditOrg();
+      const teams = accessibleTeams(), members = accessibleMembers();
+      const canStruct = canEditOrgStructure(), canMem = canEditMembers();
       els.orgTotalStats.textContent = `${teams.length}개 부서 · ${members.length}명`;
-      els.orgReadOnlyBadge.classList.toggle('hidden', editable); els.orgAddBar.classList.toggle('hidden', !editable);
-      if (els.btnOpenEmpNoBulk) els.btnOpenEmpNoBulk.classList.toggle('hidden', !editable);
-      els.orgModalSubtitle.innerHTML = editable
-        ? '부서 박스를 클릭해 이름 변경·상위 부서 이동·팀원 관리를 하거나, <strong>드래그해 다른 부서 위로 놓아 계층을 이동</strong>할 수 있습니다.'
-        : '책임자 열람 모드: <strong>모든 최상위 부서 및 하위 부서</strong>의 조직 구조와 소속 팀원을 확인할 수 있습니다.';
+      els.orgReadOnlyBadge.classList.toggle('hidden', canMem);
+      els.orgAddBar.classList.toggle('hidden', !canStruct);
+      if (els.btnOpenEmpNoBulk) els.btnOpenEmpNoBulk.classList.toggle('hidden', !canMem);
+      els.orgModalSubtitle.innerHTML = canStruct
+        ? '관리자 모드: 부서 박스를 클릭해 이름 변경·상위 부서 이동·팀원 관리를 하거나, <strong>드래그해 다른 부서 위로 놓아 계층을 이동</strong>할 수 있습니다.'
+        : canMem
+          ? '부서 담당자 모드: 소속·하위 부서를 선택해 <strong>조직원 추가·이동·삭제 및 사번 관리</strong>를 할 수 있습니다. (조직도 구조 변경·추가는 관리자 전용)'
+          : '책임자 열람 모드: <strong>모든 최상위 부서 및 하위 부서</strong>의 조직 구조와 소속 팀원을 확인할 수 있습니다.';
 
       if (state.selectedOrgDeptId && !teams.some(({ team }) => team.id === state.selectedOrgDeptId)) state.selectedOrgDeptId = null;
       const prevParent = els.newDeptParent.value;
-      els.newDeptParent.innerHTML = (isAdmin() ? '<option value="">최상위 부서로 추가</option>' : '') + teams.map(({ team, depth }) => `<option value="${esc(team.id)}">${'— '.repeat(depth)}${esc(deptName(team))} 하위</option>`).join('');
+      els.newDeptParent.innerHTML = '<option value="">최상위 부서로 추가</option>' + teams.map(({ team, depth }) => `<option value="${esc(team.id)}">${'— '.repeat(depth)}${esc(deptName(team))} 하위</option>`).join('');
       if (prevParent && teams.some(({ team }) => team.id === prevParent)) els.newDeptParent.value = prevParent;
 
       if (!teams.length) {
-        els.orgChartContainer.innerHTML = `<div class="py-14 px-6 text-center text-sm text-slate-400 font-semibold bg-slate-50 rounded-2xl border border-dashed border-slate-300 max-w-md mx-auto">등록된 부서가 없습니다.${editable ? '<br />상단 입력창에서 첫 부서를 추가해 보세요.' : ''}</div>`;
+        els.orgChartContainer.innerHTML = `<div class="py-14 px-6 text-center text-sm text-slate-400 font-semibold bg-slate-50 rounded-2xl border border-dashed border-slate-300 max-w-md mx-auto">등록된 부서가 없습니다.${canStruct ? '<br />상단 입력창에서 첫 부서를 추가해 보세요.' : ''}</div>`;
         renderOrgInspector(); return applyOrgZoom();
       }
       const idSet = new Set(teams.map(({ team }) => team.id)), roots = teams.filter(({ team }) => !team.parentId || !idSet.has(team.parentId));
       const renderNode = (team) => {
         const children = teams.filter(({ team: t }) => t.parentId === team.id);
         const direct = members.filter((m) => m.teamId === team.id).length, total = members.filter((m) => descendantIds(team.id).has(m.teamId)).length;
-        return `<li><div ${editable ? `draggable="true" data-drop-dept="${esc(team.id)}"` : ''} data-select-dept="${esc(team.id)}" title="${editable ? '클릭: 편집 · 드래그: 이동' : '클릭: 열람'}" class="org-node-box ${state.selectedOrgDeptId === team.id ? 'is-selected' : ''}"><div class="text-sm font-extrabold leading-snug break-keep">${esc(deptName(team))}</div><div class="text-[11px] text-blue-100 font-semibold mt-1">${children.length ? `직속 ${direct}명 · 전체 ${total}명` : `팀원 ${direct}명`}</div></div>${children.length ? `<ul>${children.map(({ team: c }) => renderNode(c)).join('')}</ul>` : ''}</li>`;
+        return `<li><div ${canStruct ? `draggable="true" data-drop-dept="${esc(team.id)}"` : ''} data-select-dept="${esc(team.id)}" title="${canStruct ? '클릭: 편집 · 드래그: 이동' : canMem ? '클릭: 조직원 관리' : '클릭: 열람'}" class="org-node-box ${state.selectedOrgDeptId === team.id ? 'is-selected' : ''}"><div class="text-sm font-extrabold leading-snug break-keep">${esc(deptName(team))}</div><div class="text-[11px] text-blue-100 font-semibold mt-1">${children.length ? `직속 ${direct}명 · 전체 ${total}명` : `팀원 ${direct}명`}</div></div>${children.length ? `<ul>${children.map(({ team: c }) => renderNode(c)).join('')}</ul>` : ''}</li>`;
       };
       els.orgChartContainer.innerHTML = (hasAllAccess() || roots.length > 1)
-        ? `<ul><li><div data-select-root="true" ${editable && isAdmin() ? 'data-drop-root="true"' : ''} class="org-node-box is-root ${state.selectedOrgDeptId === null ? 'is-selected' : ''}"><div class="text-sm font-extrabold leading-snug">${esc(hasAllAccess() ? '전체 조직' : `${state.currentUser?.department || '소속'} 조직`)}</div><div class="text-[11px] text-blue-100 font-semibold mt-1">총 ${teams.length}개 부서 · ${members.length}명</div></div><ul>${roots.map(({ team }) => renderNode(team)).join('')}</ul></li></ul>`
+        ? `<ul><li><div data-select-root="true" ${canStruct ? 'data-drop-root="true"' : ''} class="org-node-box is-root ${state.selectedOrgDeptId === null ? 'is-selected' : ''}"><div class="text-sm font-extrabold leading-snug">${esc(hasAllAccess() ? '전체 조직' : `${state.currentUser?.department || '소속'} 조직`)}</div><div class="text-[11px] text-blue-100 font-semibold mt-1">총 ${teams.length}개 부서 · ${members.length}명</div></div><ul>${roots.map(({ team }) => renderNode(team)).join('')}</ul></li></ul>`
         : `<ul>${roots.map(({ team }) => renderNode(team)).join('')}</ul>`;
       applyOrgZoom(); renderOrgInspector();
     }
 
     function renderOrgInspector() {
-      const teams = accessibleTeams(), members = accessibleMembers(), editable = canEditOrg();
+      const teams = accessibleTeams(), members = accessibleMembers();
+      const canStruct = canEditOrgStructure(), canMem = canEditMembers();
       const sel = state.selectedOrgDeptId ? teamById(state.selectedOrgDeptId) : null;
       if (!sel || !teams.some(({ team }) => team.id === sel.id)) {
         els.orgInspectorPanel.innerHTML = `
           <div class="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
-            <div class="flex items-center gap-2"><span class="w-2.5 h-2.5 rounded-full bg-[#4f81bd]"></span><h4 class="text-sm font-extrabold text-slate-900">${editable ? '조직도 편집 안내' : '조직도 열람 안내'}</h4></div>
-            <p class="text-xs text-slate-600 leading-relaxed">좌측 조직도에서 <strong>파란색 부서 박스</strong>를 클릭하면 ${editable ? '이름 변경, 상·하위 부서 이동, 하위팀 추가 및 팀원 관리가 가능합니다.' : '소속 팀원 목록을 열람할 수 있습니다.'}</p>
-            ${editable ? '<div class="p-3 rounded-xl bg-orange-50 border border-orange-200 text-[11px] text-orange-900 font-semibold"><strong>드래그 앤 드롭 이동:</strong> 부서 박스를 끌어 다른 부서 위에 놓으면 소속 팀원과 하위 팀이 함께 이동됩니다.</div>' : ''}
+            <div class="flex items-center gap-2"><span class="w-2.5 h-2.5 rounded-full bg-[#4f81bd]"></span><h4 class="text-sm font-extrabold text-slate-900">${canStruct ? '조직도 편집 안내' : canMem ? '조직원 관리 안내' : '조직도 열람 안내'}</h4></div>
+            <p class="text-xs text-slate-600 leading-relaxed">좌측 조직도에서 <strong>파란색 부서 박스</strong>를 클릭하면 ${canStruct ? '이름 변경, 상·하위 부서 이동, 하위팀 추가 및 팀원 관리가 가능합니다.' : canMem ? '소속 조직원의 추가·부서 이동·삭제 및 사번 관리가 가능합니다.' : '소속 팀원 목록을 열람할 수 있습니다.'}</p>
+            ${canStruct ? '<div class="p-3 rounded-xl bg-orange-50 border border-orange-200 text-[11px] text-orange-900 font-semibold"><strong>드래그 앤 드롭 이동:</strong> 부서 박스를 끌어 다른 부서 위에 놓으면 소속 팀원과 하위 팀이 함께 이동됩니다.</div>' : ''}
           </div>
           ${teams.length ? `<div class="bg-white rounded-2xl border border-slate-200 p-4 space-y-2"><div class="text-xs font-extrabold text-slate-700">빠른 부서 선택 (${teams.length})</div><div class="flex flex-wrap gap-1.5">${teams.map(({ team, depth }) => `<button type="button" data-inspector-pick="${esc(team.id)}" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-indigo-100 text-slate-700 text-xs font-bold">${'↳ '.repeat(depth)}${esc(deptName(team))}</button>`).join('')}</div></div>` : ''}`;
         return;
@@ -2651,16 +2658,16 @@
       const totalSub = members.filter((m) => desc.has(m.teamId)).length;
       const subs = teams.filter(({ team }) => team.id !== sel.id && desc.has(team.id));
       const deptMoveOpts = teams.map(({ team, depth }) => `<option value="${esc(team.id)}">${'↳ '.repeat(depth)}${esc(deptName(team))}</option>`).join('');
-      const parentOpts = (isAdmin() ? `<option value="" ${!sel.parentId ? 'selected' : ''}>최상위 부서 (상위 없음)</option>` : '') +
+      const parentOpts = `<option value="" ${!sel.parentId ? 'selected' : ''}>최상위 부서 (상위 없음)</option>` +
         teams.filter(({ team }) => !desc.has(team.id)).map(({ team, depth }) => `<option value="${esc(team.id)}" ${sel.parentId === team.id ? 'selected' : ''}>${'— '.repeat(depth)}${esc(deptName(team))} 하위</option>`).join('');
 
       els.orgInspectorPanel.innerHTML = `
         <div class="bg-white rounded-2xl border-2 border-[#4f81bd]/40 p-4 space-y-3 shadow-xs">
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0"><div class="text-[11px] font-bold text-[#4f81bd] truncate">${esc(deptPath(sel.id))}</div><h4 class="text-base font-extrabold text-slate-900 mt-0.5">${esc(deptName(sel))}</h4></div>
-            ${editable ? `<button type="button" data-del-dept="${esc(sel.id)}" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-bold shrink-0">부서 삭제</button>` : '<span class="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 text-[10px] font-extrabold">열람 전용</span>'}
+            ${canStruct ? `<button type="button" data-del-dept="${esc(sel.id)}" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-bold shrink-0">부서 삭제</button>` : `<span class="px-2 py-0.5 rounded-full ${canMem ? 'bg-indigo-100 text-indigo-800' : 'bg-sky-100 text-sky-800'} text-[10px] font-extrabold">${canMem ? '조직원 관리' : '열람 전용'}</span>`}
           </div>
-          ${editable ? `
+          ${canStruct ? `
             <div class="pt-2 border-t border-slate-100 space-y-1.5"><label class="block text-[11px] font-extrabold text-slate-700">부서명 변경 (팀원·계정 자동 연동)</label><div class="flex gap-1.5"><input id="inspectorRenameInput" type="text" value="${esc(deptName(sel))}" class="flex-1 px-2.5 py-1.5 rounded-xl border border-slate-300 text-xs font-bold" /><button type="button" data-inspector-rename-btn="${esc(sel.id)}" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold whitespace-nowrap">이름 변경</button></div></div>
             <div class="pt-2 border-t border-slate-100 space-y-1.5"><label class="block text-[11px] font-extrabold text-slate-700">상위 부서 이동 (소속 팀원·하위팀 함께 이동)</label><div class="flex gap-1.5"><select id="inspectorParentSelect" class="flex-1 px-2.5 py-1.5 rounded-xl border border-slate-300 text-xs font-bold bg-white">${parentOpts}</select><button type="button" data-inspector-move-btn="${esc(sel.id)}" class="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold whitespace-nowrap">이동</button></div></div>
             <div class="pt-2 border-t border-slate-100 space-y-1.5"><label class="block text-[11px] font-extrabold text-slate-700">'${esc(deptName(sel))}' 아래에 하위팀 추가</label><div class="flex gap-1.5"><input id="inspectorSubDeptInput" type="text" placeholder="새 하위팀명 입력" class="flex-1 px-2.5 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold" /><button type="button" data-inspector-subdept-btn="${esc(sel.id)}" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold whitespace-nowrap">+ 하위팀</button></div></div>`
@@ -2668,12 +2675,13 @@
         </div>
         <div class="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
           <div class="flex items-center justify-between"><span class="text-xs font-extrabold text-slate-800">직속 팀원 목록</span><span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-bold">${direct.length}명</span></div>
-          <div class="space-y-1.5 max-h-[260px] overflow-y-auto custom-scroll">${direct.length ? direct.map((m) => `<div class="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs"><span class="font-extrabold text-slate-800 truncate min-w-[48px]">${esc(m.name)}</span>${editable ? `<div class="flex items-center gap-1 shrink-0"><input type="text" data-member-empno="${esc(m.id)}" value="${esc(m.empNo || '')}" placeholder="사번" title="사번 입력 (예: F25051501)" class="w-[86px] px-1.5 py-0.5 rounded-lg border border-slate-300 text-[11px] font-mono bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500" /><select data-move-member="${esc(m.id)}" class="px-1.5 py-0.5 rounded-lg border border-slate-300 text-[11px] bg-white max-w-[92px]">${deptMoveOpts.replace(`value="${esc(sel.id)}"`, `value="${esc(sel.id)}" selected`)}</select><button type="button" data-del-member="${esc(m.id)}" class="px-1.5 py-0.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-bold">삭제</button></div>` : `<span class="text-[11px] text-slate-500 font-semibold">${m.empNo ? `<span class="font-mono mr-1 text-slate-400">${esc(m.empNo)}</span>` : ''}${esc(deptName(sel))}</span>`}</div>`).join('') : '<div class="py-4 text-center text-xs text-slate-400 font-semibold">직속 소속 팀원이 없습니다.</div>'}</div>
-          ${editable ? `<div class="pt-2 border-t border-slate-100 space-y-2"><label class="block text-[11px] font-extrabold text-slate-700">팀원 일괄 추가 (쉼표·줄바꿈 구분 · 사번은 괄호 또는 /로 함께 입력 가능)</label><textarea rows="2" data-multi-member-input="${esc(sel.id)}" placeholder="예: 서넘(F25051501), 코멀(F21051001), 홍길동" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs resize-none"></textarea><button type="button" data-multi-member-add="${esc(sel.id)}" class="w-full py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition">팀원 일괄 추가</button></div>` : ''}
+          <div class="space-y-1.5 max-h-[260px] overflow-y-auto custom-scroll">${direct.length ? direct.map((m) => `<div class="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs"><span class="font-extrabold text-slate-800 truncate min-w-[48px]">${esc(m.name)}</span>${canMem ? `<div class="flex items-center gap-1 shrink-0"><input type="text" data-member-empno="${esc(m.id)}" value="${esc(m.empNo || '')}" placeholder="사번" title="사번 입력 (예: F25051501)" class="w-[86px] px-1.5 py-0.5 rounded-lg border border-slate-300 text-[11px] font-mono bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500" /><select data-move-member="${esc(m.id)}" class="px-1.5 py-0.5 rounded-lg border border-slate-300 text-[11px] bg-white max-w-[92px]">${deptMoveOpts.replace(`value="${esc(sel.id)}"`, `value="${esc(sel.id)}" selected`)}</select><button type="button" data-del-member="${esc(m.id)}" class="px-1.5 py-0.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-bold">삭제</button></div>` : `<span class="text-[11px] text-slate-500 font-semibold">${m.empNo ? `<span class="font-mono mr-1 text-slate-400">${esc(m.empNo)}</span>` : ''}${esc(deptName(sel))}</span>`}</div>`).join('') : '<div class="py-4 text-center text-xs text-slate-400 font-semibold">직속 소속 팀원이 없습니다.</div>'}</div>
+          ${canMem ? `<div class="pt-2 border-t border-slate-100 space-y-2"><label class="block text-[11px] font-extrabold text-slate-700">팀원 일괄 추가 (쉼표·줄바꿈 구분 · 사번은 괄호 또는 /로 함께 입력 가능)</label><textarea rows="2" data-multi-member-input="${esc(sel.id)}" placeholder="예: 서넘(F25051501), 코멀(F21051001), 홍길동" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs resize-none"></textarea><button type="button" data-multi-member-add="${esc(sel.id)}" class="w-full py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition">팀원 일괄 추가</button></div>` : ''}
         </div>`;
     }
 
     async function addDepartment(name, parentId = '') {
+      if (!canEditOrgStructure()) return showToast('부서 추가는 관리자만 가능합니다.', 'warning');
       const clean = (name || '').trim(); if (!clean) return;
       if (state.teams.some((t) => deptName(t) === clean && (t.parentId || '') === (parentId || ''))) return showToast('같은 위치에 동일한 부서명이 이미 존재합니다.', 'warning');
       const id = genId('dept'), team = { id, name: clean, department: clean, parentId: parentId || '', createdAt: Date.now() };
@@ -2682,6 +2690,7 @@
     }
 
     async function moveDepartment(teamId, newParentId = '') {
+      if (!canEditOrgStructure()) return showToast('조직도 이동은 관리자만 가능합니다.', 'warning');
       const team = teamById(teamId), target = newParentId || ''; if (!team) return;
       if ((team.parentId || '') === target) return showToast('이미 해당 위치에 소속되어 있습니다.', 'info');
       if (target === teamId || descendantIds(teamId).has(target)) return showToast('자기 자신이나 하위 부서 아래로는 이동할 수 없습니다.', 'error');
@@ -2693,6 +2702,7 @@
     }
 
     async function renameDepartment(teamId, rawNew) {
+      if (!canEditOrgStructure()) return showToast('부서명 변경은 관리자만 가능합니다.', 'warning');
       const team = teamById(teamId), oldName = deptName(team), newName = (rawNew || '').trim();
       if (!team || !newName) return showToast('변경할 부서명을 입력해 주세요.', 'warning');
       if (oldName === newName) return showToast('기존 부서명과 동일합니다.', 'info');
@@ -2708,6 +2718,7 @@
     }
 
     function deleteDepartment(teamId) {
+      if (!canEditOrgStructure()) return showToast('부서 삭제는 관리자만 가능합니다.', 'warning');
       const team = teamById(teamId); if (!team) return;
       const cnt = state.members.filter((m) => m.teamId === teamId).length;
       openConfirm('부서 삭제', cnt ? `'${deptName(team)}' 부서와 직속 팀원 ${cnt}명을 삭제하시겠습니까?\n(하위 팀은 상위 단계로 안전하게 유지됩니다.)` : `'${deptName(team)}' 부서를 삭제하시겠습니까?`, async () => {
@@ -2723,7 +2734,7 @@
 
     // ==================== 모달 5(공휴일), 모달 9(계정), 모달 10(연간 현황) ====================
     function renderHolidayModal() {
-      const editable = canEditOrg(), prefix = `${state.holidayYear}-`;
+      const editable = canEditOrgStructure(), prefix = `${state.holidayYear}-`;
       els.addHolidayForm.classList.toggle('hidden', !editable);
       document.querySelectorAll('.hyear-btn').forEach((b) => { b.className = `hyear-btn px-3 py-1 rounded-lg text-xs font-bold border transition ${+b.dataset.hyear === state.holidayYear ? 'bg-slate-900 text-white border-slate-900' : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300'}`; });
       const list = [...Object.entries(DEFAULT_KR_HOLIDAYS).map(([d, n]) => ({ d, n, c: false })), ...Object.entries(state.customHolidays || {}).map(([d, n]) => ({ d, n, c: true }))]
@@ -3596,29 +3607,29 @@
         renderAll();
         await syncDb(update(ref(db), updates), 'bulkSaveEmpNo', `기존 직원 ${count}명의 사번이 일괄 저장되었습니다.`);
       };
-      els.addDeptForm.onsubmit = (e) => { e.preventDefault(); if (canEditOrg()) { addDepartment(els.newDeptName.value, els.newDeptParent.value); els.newDeptName.value = ''; } };
+      els.addDeptForm.onsubmit = (e) => { e.preventDefault(); if (canEditOrgStructure()) { addDepartment(els.newDeptName.value, els.newDeptParent.value); els.newDeptName.value = ''; } };
       const clearDragCls = () => els.orgChartContainer.querySelectorAll('.is-drag-over, .is-dragging').forEach((el) => el.classList.remove('is-drag-over', 'is-dragging'));
       els.orgChartContainer.onclick = (e) => { const d = e.target.closest('[data-select-dept]'), r = e.target.closest('[data-select-root]'); if (d || r) { state.selectedOrgDeptId = d ? d.dataset.selectDept : null; renderOrgChartModal(); } };
-      els.orgChartContainer.ondragstart = (e) => { const b = canEditOrg() && e.target.closest('[data-select-dept]'); if (!b) return; state.draggedDeptId = b.dataset.selectDept; b.classList.add('is-dragging'); e.dataTransfer?.setData('text/plain', state.draggedDeptId); };
+      els.orgChartContainer.ondragstart = (e) => { const b = canEditOrgStructure() && e.target.closest('[data-select-dept]'); if (!b) return; state.draggedDeptId = b.dataset.selectDept; b.classList.add('is-dragging'); e.dataTransfer?.setData('text/plain', state.draggedDeptId); };
       els.orgChartContainer.ondragover = (e) => {
-        const t = canEditOrg() && state.draggedDeptId && e.target.closest('[data-drop-dept], [data-drop-root]'); if (!t) return;
+        const t = canEditOrgStructure() && state.draggedDeptId && e.target.closest('[data-drop-dept], [data-drop-root]'); if (!t) return;
         const tid = t.dataset.dropDept || '';
         if ((tid && (tid === state.draggedDeptId || descendantIds(state.draggedDeptId).has(tid))) || (!tid && !isAdmin())) return;
         e.preventDefault(); els.orgChartContainer.querySelectorAll('.is-drag-over').forEach((el) => { if (el !== t) el.classList.remove('is-drag-over'); }); t.classList.add('is-drag-over');
       };
       els.orgChartContainer.ondragleave = (e) => { const t = e.target.closest('[data-drop-dept], [data-drop-root]'); if (t && !t.contains(e.relatedTarget)) t.classList.remove('is-drag-over'); };
-      els.orgChartContainer.ondrop = (e) => { const t = canEditOrg() && state.draggedDeptId && e.target.closest('[data-drop-dept], [data-drop-root]'); clearDragCls(); if (!t) return; e.preventDefault(); const id = state.draggedDeptId; state.draggedDeptId = null; moveDepartment(id, t.dataset.dropDept || ''); };
+      els.orgChartContainer.ondrop = (e) => { const t = canEditOrgStructure() && state.draggedDeptId && e.target.closest('[data-drop-dept], [data-drop-root]'); clearDragCls(); if (!t) return; e.preventDefault(); const id = state.draggedDeptId; state.draggedDeptId = null; moveDepartment(id, t.dataset.dropDept || ''); };
       els.orgChartContainer.ondragend = () => { state.draggedDeptId = null; clearDragCls(); };
 
       els.orgInspectorPanel.onclick = async (e) => {
         const b = e.target.closest('button'); if (!b) return;
         if (b.dataset.inspectorPick) { state.selectedOrgDeptId = b.dataset.inspectorPick; return renderOrgChartModal(); }
-        if (!canEditOrg()) return;
-        if (b.dataset.inspectorRenameBtn) renameDepartment(b.dataset.inspectorRenameBtn, els.inspectorRenameInput?.value);
-        else if (b.dataset.inspectorMoveBtn) moveDepartment(b.dataset.inspectorMoveBtn, els.inspectorParentSelect?.value);
-        else if (b.dataset.inspectorSubdeptBtn) { if (els.inspectorSubDeptInput?.value.trim()) { addDepartment(els.inspectorSubDeptInput.value.trim(), b.dataset.inspectorSubdeptBtn); els.inspectorSubDeptInput.value = ''; } }
-        else if (b.dataset.delDept) deleteDepartment(b.dataset.delDept);
-        else if (b.dataset.multiMemberAdd) {
+        if (b.dataset.inspectorRenameBtn) { if (canEditOrgStructure()) renameDepartment(b.dataset.inspectorRenameBtn, els.inspectorRenameInput?.value); return; }
+        if (b.dataset.inspectorMoveBtn) { if (canEditOrgStructure()) moveDepartment(b.dataset.inspectorMoveBtn, els.inspectorParentSelect?.value); return; }
+        if (b.dataset.inspectorSubdeptBtn) { if (canEditOrgStructure() && els.inspectorSubDeptInput?.value.trim()) { addDepartment(els.inspectorSubDeptInput.value.trim(), b.dataset.inspectorSubdeptBtn); els.inspectorSubDeptInput.value = ''; } return; }
+        if (b.dataset.delDept) { if (canEditOrgStructure()) deleteDepartment(b.dataset.delDept); return; }
+        if (!canEditMembers()) return;
+        if (b.dataset.multiMemberAdd) {
           const teamId = b.dataset.multiMemberAdd, team = teamById(teamId), ta = els.orgInspectorPanel.querySelector(`[data-multi-member-input="${CSS.escape(teamId)}"]`);
           const tokens = (ta?.value || '').split(/[\n,\s]+/).map((s) => s.trim()).filter(Boolean);
           if (!team || !tokens.length) return showToast('추가할 팀원 성명을 입력해 주세요.', 'warning');
