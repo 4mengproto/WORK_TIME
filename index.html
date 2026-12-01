@@ -1148,6 +1148,45 @@
     }
 
     const sortMembersByName = (list) => [...list].sort((a, b) => (a.name || '').trim().localeCompare((b.name || '').trim(), 'ko'));
+    const isValidYmd = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || '').trim());
+    const getLongLeavePeriod = (m) => {
+      if (!m?.longLeave) return null;
+      const start = isValidYmd(m.longLeaveStart) ? m.longLeaveStart : '';
+      const end = isValidYmd(m.longLeaveEnd) ? m.longLeaveEnd : '';
+      return { start, end };
+    };
+    const isLongLeaveMember = (m, refDate = todayStr()) => {
+      if (!m?.longLeave) return false;
+      const start = isValidYmd(m.longLeaveStart) ? m.longLeaveStart : '';
+      const end = isValidYmd(m.longLeaveEnd) ? m.longLeaveEnd : '';
+      if (!start && !end) return true;
+      if (start && refDate < start) return false;
+      if (end && refDate > end) return false;
+      return true;
+    };
+    async function releaseExpiredLongLeaves(refDate = todayStr()) {
+      const expired = state.members.filter((m) => m?.longLeave && isValidYmd(m.longLeaveEnd) && refDate > m.longLeaveEnd);
+      if (!expired.length) return false;
+      const updates = {};
+      const names = [];
+      expired.forEach((m) => {
+        m.longLeave = false;
+        m.longLeaveStart = '';
+        m.longLeaveEnd = '';
+        updates[`members/${m.id}/longLeave`] = false;
+        updates[`members/${m.id}/longLeaveStart`] = '';
+        updates[`members/${m.id}/longLeaveEnd`] = '';
+        names.push(m.name);
+      });
+      saveLocalBackup();
+      await syncDb(
+        update(ref(db), updates),
+        'autoReleaseLongLeave',
+        `장기휴가 종료일이 지나 자동 해제되었습니다: ${names.join(', ')}`,
+        'info'
+      );
+      return true;
+    }
 
     function accessibleMembers() {
       if (!state.currentUser || hasAllAccess()) return sortMembersByName(state.members);
@@ -1156,8 +1195,9 @@
       return sortMembersByName(state.members.filter((m) => (m.teamId && teamById(m.teamId) ? ids.has(m.teamId) : names.has((m.department || '').trim()))));
     }
 
-    function filterMembersByDept(deptFilter, highlightId = null) {
+    function filterMembersByDept(deptFilter, highlightId = null, excludeLongLeave = true) {
       let list = accessibleMembers();
+      if (excludeLongLeave) list = list.filter((m) => !isLongLeaveMember(m));
       if (deptFilter && deptFilter !== 'ALL') {
         const desc = descendantIds(deptFilter), names = new Set([...desc].map((id) => deptName(teamById(id))).filter(Boolean));
         list = list.filter((m) => (m.teamId && teamById(m.teamId) ? desc.has(m.teamId) : names.has((m.department || '').trim())));
@@ -1276,7 +1316,13 @@
       }, (err) => { clearTimeout(timer); setFbStatusUI('error', `${path} 구독 오류: ${err?.code || err?.message}`); }));
 
       sub('teams', (v) => { if (v) state.teams = Object.entries(v).filter(([, x]) => x).map(([id, x]) => ({ id, ...x, parentId: String(x.parentId || '').trim() })); else if (connected && !state.teams.length) state.teams = []; saveLocalBackup(); updateDeptDatalist(); renderAll(); });
-      sub('members', (v) => { if (v) state.members = Object.entries(v).filter(([, x]) => x).map(([id, x]) => ({ id, ...x })); else if (connected && !state.members.length) state.members = []; saveLocalBackup(); renderAll(); });
+      sub('members', async (v) => {
+        if (v) state.members = Object.entries(v).filter(([, x]) => x).map(([id, x]) => ({ id, ...x }));
+        else if (connected && !state.members.length) state.members = [];
+        saveLocalBackup();
+        await releaseExpiredLongLeaves(todayStr());
+        renderAll();
+      });
       sub('workRecords', (v) => {
         if (v) { state.recordsMap.clear(); Object.values(v).forEach((x) => { if (x?.date && x.memberId) { const k = `${x.date}_${x.memberId}`; state.recordsMap.set(k, { ...x, id: k, leaveType: normLeave(x.leaveType) }); } }); }
         else if (connected && !state.recordsMap.size) state.recordsMap.clear();
@@ -1486,7 +1532,7 @@
 
     function openSingleModal(dateStr, memId) {
       if (!canEditSchedule()) return;
-      const members = accessibleMembers();
+      const members = accessibleMembers().filter((m) => !isLongLeaveMember(m));
       if (!members.length) return showToast('먼저 조직도에서 부서와 팀원을 등록해 주세요.', 'warning');
       els.singleMember.innerHTML = members.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
       els.singleDate.value = dateStr || todayStr();
@@ -1538,7 +1584,7 @@
       els.batchMemberTableBody.innerHTML = list.map((m) => {
         const r = getRecord(dt, m.id), lt = r ? normLeave(r.leaveType) : 'work', ann = lt === 'annual';
         return `<tr data-batch-row="${esc(m.id)}" data-has-record="${r ? '1' : '0'}" class="hover:bg-slate-50/80 ${r ? 'bg-indigo-50/25' : ''}">
-          <td class="px-3 py-2 text-center"><input type="checkbox" data-b-check checked class="w-4 h-4 rounded border-slate-300 text-indigo-600 cursor-pointer" /></td>
+          <td class="px-3 py-2 text-center"><input type="checkbox" data-b-check ${r ? '' : 'checked '}class="w-4 h-4 rounded border-slate-300 text-indigo-600 cursor-pointer" /></td>
           <td class="px-3 py-2 whitespace-nowrap"><div class="flex items-center gap-1 font-extrabold text-slate-900"><span>${esc(m.name)}</span>${r ? '<span class="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[9px] font-extrabold">입력됨</span>' : ''}<span data-b-empno class="${m.empNo ? '' : 'hidden '}text-[10px] font-mono font-semibold text-slate-400">${esc(m.empNo || '')}</span></div></td>
           <td class="px-3 py-2"><select data-b-leave class="px-2 py-1.5 rounded-lg border border-slate-300 text-xs font-bold bg-white">${leaveOptsHtml(lt)}</select></td>
           <td class="px-3 py-2"><input type="text" data-b-start value="${esc(ann ? '' : (r?.startTime || '08:00'))}" ${ann ? 'disabled' : ''} placeholder="08:00" class="w-20 px-2 py-1.5 rounded-lg border border-slate-300 text-xs font-mono font-bold text-center disabled:bg-slate-100 disabled:text-slate-400" /></td>
@@ -2675,7 +2721,38 @@
         </div>
         <div class="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
           <div class="flex items-center justify-between"><span class="text-xs font-extrabold text-slate-800">직속 팀원 목록</span><span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-bold">${direct.length}명</span></div>
-          <div class="space-y-1.5 max-h-[260px] overflow-y-auto custom-scroll">${direct.length ? direct.map((m) => `<div class="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs"><span class="font-extrabold text-slate-800 truncate min-w-[48px]">${esc(m.name)}</span>${canMem ? `<div class="flex items-center gap-1 shrink-0"><input type="text" data-member-empno="${esc(m.id)}" value="${esc(m.empNo || '')}" placeholder="사번" title="사번 입력 (예: F25051501)" class="w-[86px] px-1.5 py-0.5 rounded-lg border border-slate-300 text-[11px] font-mono bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500" /><select data-move-member="${esc(m.id)}" class="px-1.5 py-0.5 rounded-lg border border-slate-300 text-[11px] bg-white max-w-[92px]">${deptMoveOpts.replace(`value="${esc(sel.id)}"`, `value="${esc(sel.id)}" selected`)}</select><button type="button" data-del-member="${esc(m.id)}" class="px-1.5 py-0.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-bold">삭제</button></div>` : `<span class="text-[11px] text-slate-500 font-semibold">${m.empNo ? `<span class="font-mono mr-1 text-slate-400">${esc(m.empNo)}</span>` : ''}${esc(deptName(sel))}</span>`}</div>`).join('') : '<div class="py-4 text-center text-xs text-slate-400 font-semibold">직속 소속 팀원이 없습니다.</div>'}</div>
+          <div class="space-y-1.5 max-h-[260px] overflow-y-auto custom-scroll">${direct.length ? direct.map((m) => {
+            const checkedFlag = !!m.longLeave;
+            const activeNow = isLongLeaveMember(m, todayStr());
+            const period = getLongLeavePeriod(m);
+            const periodLabel = period ? `${period.start || '미지정'} ~ ${period.end || '미지정'}` : '';
+            return `<div class="p-2 rounded-xl ${checkedFlag ? 'bg-amber-50/75 border-amber-200' : 'bg-slate-50 border-slate-200'} border text-xs space-y-1.5">
+              <div class="flex items-center justify-between gap-1">
+                <div class="flex items-center gap-1 min-w-0">
+                  <span class="font-extrabold ${checkedFlag ? 'text-amber-900' : 'text-slate-800'} truncate">${esc(m.name)}</span>
+                  ${checkedFlag ? `<span class="shrink-0 px-1 py-0.5 rounded ${activeNow ? 'bg-amber-200 text-amber-950' : 'bg-slate-200 text-slate-700'} text-[9px] font-extrabold">${activeNow ? '장기휴가중' : '예정/기간외'}</span>` : ''}
+                </div>
+                ${canMem ? `<div class="flex items-center gap-1 shrink-0">
+                  <label title="체크 시 휴가 기간 동안 근무시간 입력·일괄 입력 목록에서 제외됩니다." class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-lg border ${checkedFlag ? 'bg-amber-100 border-amber-300 text-amber-900' : 'bg-white border-slate-300 text-slate-600'} text-[10px] font-bold cursor-pointer select-none whitespace-nowrap">
+                    <input type="checkbox" data-member-longleave="${esc(m.id)}" ${checkedFlag ? 'checked' : ''} class="w-3 h-3 rounded border-slate-300 text-amber-600 cursor-pointer" />
+                    <span>장기휴가</span>
+                  </label>
+                  <input type="text" data-member-empno="${esc(m.id)}" value="${esc(m.empNo || '')}" placeholder="사번" title="사번 입력 (예: F25051501)" class="w-[74px] px-1.5 py-0.5 rounded-lg border border-slate-300 text-[11px] font-mono bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500" />
+                  <select data-move-member="${esc(m.id)}" class="px-1 py-0.5 rounded-lg border border-slate-300 text-[11px] bg-white max-w-[78px]">${deptMoveOpts.replace(`value="${esc(sel.id)}"`, `value="${esc(sel.id)}" selected`)}</select>
+                  <button type="button" data-del-member="${esc(m.id)}" class="px-1.5 py-0.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-bold">삭제</button>
+                </div>` : `<span class="text-[11px] text-slate-500 font-semibold shrink-0">${m.empNo ? `<span class="font-mono mr-1 text-slate-400">${esc(m.empNo)}</span>` : ''}${esc(deptName(sel))}</span>`}
+              </div>
+              ${checkedFlag ? (canMem ? `<div class="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-amber-200/80 text-[10px]">
+                <span class="font-bold text-amber-900 whitespace-nowrap">휴가 기간:</span>
+                <div class="flex items-center gap-1">
+                  <input type="date" data-ll-start="${esc(m.id)}" value="${esc(m.longLeaveStart || '')}" title="장기휴가 시작일" class="px-1.5 py-0.5 rounded-lg border border-amber-300 bg-white font-mono text-[10px] text-slate-800" />
+                  <span class="text-amber-700 font-bold">~</span>
+                  <input type="date" data-ll-end="${esc(m.id)}" value="${esc(m.longLeaveEnd || '')}" title="장기휴가 종료일 (종료일 다음날부터 자동 해제)" class="px-1.5 py-0.5 rounded-lg border border-amber-300 bg-white font-mono text-[10px] text-slate-800" />
+                </div>
+                <span class="w-full text-[10px] text-amber-800">${m.longLeaveEnd ? `종료일(${esc(m.longLeaveEnd)}) 경과 시 자동 해제` : '종료일을 선택하면 종료일 이후 자동 해제됩니다.'}</span>
+              </div>` : `<div class="text-[10px] text-amber-800 font-semibold">휴가 기간: ${esc(periodLabel)}</div>`) : ''}
+            </div>`;
+          }).join('') : '<div class="py-4 text-center text-xs text-slate-400 font-semibold">직속 소속 팀원이 없습니다.</div>'}</div>
           ${canMem ? `<div class="pt-2 border-t border-slate-100 space-y-2"><label class="block text-[11px] font-extrabold text-slate-700">팀원 일괄 추가 (쉼표·줄바꿈 구분 · 사번은 괄호 또는 /로 함께 입력 가능)</label><textarea rows="2" data-multi-member-input="${esc(sel.id)}" placeholder="예: 서넘(F25051501), 코멀(F21051001), 홍길동" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs resize-none"></textarea><button type="button" data-multi-member-add="${esc(sel.id)}" class="w-full py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition">팀원 일괄 추가</button></div>` : ''}
         </div>`;
     }
@@ -2783,7 +2860,7 @@
       els.annualDeptSelect.innerHTML = deptOptsHtml(teams, hasAllAccess() ? '전체 부서' : `${state.currentUser?.department || '소속'} 전체`, state.annualDeptFilter);
       els.annualModeTabs.querySelectorAll('button[data-annual-mode]').forEach((b) => { b.className = `px-2.5 py-1 rounded-lg transition ${b.dataset.annualMode === state.annualMode ? 'bg-violet-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`; });
 
-      const members = filterMembersByDept(state.annualDeptFilter), matrix = calcAnnualMatrix(state.annualYear, members), mode = state.annualMode;
+      const members = filterMembersByDept(state.annualDeptFilter, null, false), matrix = calcAnnualMatrix(state.annualYear, members), mode = state.annualMode;
       const pick = (c) => roundH(mode === 'overtime' ? c.ot : mode === 'holiday' ? c.hol : c.ot + c.hol);
       els.annualTableHead.innerHTML = `<tr class="bg-slate-900 text-white"><th class="px-3.5 py-2.5 text-left font-extrabold min-w-[180px] sticky left-0 z-30 bg-slate-900">성명 (${members.length}명)</th>${Array.from({ length: 12 }, (_, i) => `<th class="px-2 py-2.5 text-center font-extrabold border-l border-white/10 min-w-[66px]">${i + 1}월</th>`).join('')}<th class="px-3 py-2.5 text-right font-extrabold border-l border-white/20 bg-violet-950 min-w-[82px]">연간 합계</th><th class="px-3 py-2.5 text-right font-extrabold border-l border-white/10 bg-slate-800 min-w-[74px]">월평균</th></tr>`;
       if (!members.length) { els.annualTableBody.innerHTML = '<tr><td colspan="15" class="px-4 py-12 text-center text-slate-400 font-semibold">표시할 팀원이 없습니다.</td></tr>'; els.annualTableFoot.innerHTML = els.annualKpiBar.innerHTML = ''; return; }
@@ -2860,7 +2937,7 @@
       els.mwDeptSelect.innerHTML = deptOptsHtml(teams, hasAllAccess() ? '전체 부서' : `${state.currentUser?.department || '소속'} 전체`, state.mwDeptFilter);
       els.mwModeTabs.querySelectorAll('button[data-mw-mode]').forEach((b) => { b.className = `px-2.5 py-1 rounded-lg transition ${b.dataset.mwMode === state.mwMode ? 'bg-teal-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'}`; });
 
-      const members = filterMembersByDept(state.mwDeptFilter);
+      const members = filterMembersByDept(state.mwDeptFilter, null, false);
       const { weeks, byMem } = calcMonthlyWeeklyMatrix(state.mwYear, state.mwMonth, members);
       const mode = state.mwMode;
       const pick = (c) => roundH(mode === 'overtime' ? c.ot : mode === 'holiday' ? c.hol : c.ot + c.hol);
@@ -2916,7 +2993,7 @@
     }
 
     function exportMonthlyWeeklyExcel() {
-      const members = filterMembersByDept(state.mwDeptFilter);
+      const members = filterMembersByDept(state.mwDeptFilter, null, false);
       const { weeks, byMem } = calcMonthlyWeeklyMatrix(state.mwYear, state.mwMonth, members);
       const rows = members.map((m) => {
         let sumOt = 0, sumHol = 0;
@@ -3634,16 +3711,40 @@
           const tokens = (ta?.value || '').split(/[\n,\s]+/).map((s) => s.trim()).filter(Boolean);
           if (!team || !tokens.length) return showToast('추가할 팀원 성명을 입력해 주세요.', 'warning');
           const u = {};
+          const skippedDups = [];
+          const batchSeenKeys = new Set();
           tokens.forEach((raw, i) => {
             const pm = raw.match(/^(.+?)(?:\(([^)]+)\)|\/([A-Za-z0-9]+))$/);
             const name = (pm ? pm[1] : raw).trim();
             const empNo = normEmpNo(pm ? (pm[2] || pm[3]) : '');
             if (!name) return;
-            const id = genId(`mem${i}`), m = { id, name, empNo, teamId, department: deptName(team), createdAt: Date.now() + i };
+            const cleanName = name.replace(/\s+/g, '');
+            const existing = state.members.find((em) =>
+              (empNo && normEmpNo(em.empNo) && normEmpNo(em.empNo) === empNo) ||
+              ((em.name || '').replace(/\s+/g, '') === cleanName)
+            );
+            const batchKey = empNo ? `emp:${empNo}` : `name:${cleanName}`;
+            if (existing) {
+              const deptInfo = memberDeptPath(existing);
+              skippedDups.push(`${name}(${deptInfo})`);
+              return;
+            }
+            if (batchSeenKeys.has(batchKey)) {
+              skippedDups.push(name);
+              return;
+            }
+            batchSeenKeys.add(batchKey);
+            const id = genId(`mem${i}`), m = { id, name, empNo, longLeave: false, teamId, department: deptName(team), createdAt: Date.now() + i };
             state.members.push(m); u[`members/${id}`] = m;
           });
+          const addedCnt = Object.keys(u).length;
+          if (!addedCnt) {
+            const dupPreview = skippedDups.slice(0, 5).join(', ') + (skippedDups.length > 5 ? ` 외 ${skippedDups.length - 5}명` : '');
+            return showToast(`이미 등록된 직원이라 추가되지 않았습니다: ${dupPreview}`, 'warning');
+          }
           ta.value = ''; saveLocalBackup(); renderAll();
-          await syncDb(update(ref(db), u), 'addMembers', `${deptName(team)}에 ${Object.keys(u).length}명이 추가되었습니다.`);
+          const skipTag = skippedDups.length ? ` (중복 제외 ${skippedDups.length}명: ${skippedDups.slice(0, 3).join(', ')}${skippedDups.length > 3 ? ' 등' : ''})` : '';
+          await syncDb(update(ref(db), u), 'addMembers', `${deptName(team)}에 ${addedCnt}명이 추가되었습니다.${skipTag}`);
         } else if (b.dataset.delMember) {
           const m = memberById(b.dataset.delMember); if (!m) return;
           openConfirm('팀원 삭제', `'${m.name}' 팀원을 목록에서 삭제하시겠습니까?`, async () => {
@@ -3654,6 +3755,70 @@
       };
       els.orgInspectorPanel.onchange = async (e) => {
         if (!canEditOrg()) return;
+        const llChk = e.target.closest('input[data-member-longleave]');
+        if (llChk) {
+          const m = memberById(llChk.dataset.memberLongleave);
+          if (!m) return;
+          const checked = !!llChk.checked;
+          m.longLeave = checked;
+          if (checked) {
+            if (!isValidYmd(m.longLeaveStart)) m.longLeaveStart = todayStr();
+            if (!isValidYmd(m.longLeaveEnd)) m.longLeaveEnd = addDays(m.longLeaveStart, 6);
+          } else {
+            m.longLeaveStart = '';
+            m.longLeaveEnd = '';
+          }
+          saveLocalBackup();
+          renderAll();
+          await syncDb(
+            update(ref(db, `members/${m.id}`), {
+              longLeave: m.longLeave,
+              longLeaveStart: m.longLeaveStart || '',
+              longLeaveEnd: m.longLeaveEnd || '',
+            }),
+            'toggleLongLeave',
+            checked
+              ? `'${m.name}'님 장기휴가 설정 (${m.longLeaveStart} ~ ${m.longLeaveEnd})`
+              : `'${m.name}'님의 장기휴가가 해제되었습니다.`
+          );
+          return;
+        }
+        const llDateInp = e.target.closest('input[data-ll-start], input[data-ll-end]');
+        if (llDateInp) {
+          const isStart = llDateInp.hasAttribute('data-ll-start');
+          const memId = llDateInp.dataset.llStart || llDateInp.dataset.llEnd;
+          const m = memberById(memId);
+          if (!m) return;
+          const val = llDateInp.value;
+          if (isStart) {
+            m.longLeaveStart = val;
+            if (isValidYmd(val) && isValidYmd(m.longLeaveEnd) && m.longLeaveEnd < val) {
+              m.longLeaveEnd = val;
+            }
+          } else {
+            m.longLeaveEnd = val;
+            if (isValidYmd(val) && isValidYmd(m.longLeaveStart) && m.longLeaveStart > val) {
+              m.longLeaveStart = val;
+            }
+          }
+          if (isValidYmd(m.longLeaveEnd) && todayStr() > m.longLeaveEnd) {
+            await releaseExpiredLongLeaves(todayStr());
+            renderAll();
+            return;
+          }
+          saveLocalBackup();
+          renderAll();
+          await syncDb(
+            update(ref(db, `members/${m.id}`), {
+              longLeave: true,
+              longLeaveStart: m.longLeaveStart || '',
+              longLeaveEnd: m.longLeaveEnd || '',
+            }),
+            'updateLongLeavePeriod',
+            `'${m.name}' 장기휴가 기간(${m.longLeaveStart || '미지정'} ~ ${m.longLeaveEnd || '미지정'})이 저장되었습니다.`
+          );
+          return;
+        }
         const empInput = e.target.closest('input[data-member-empno]');
         if (empInput) {
           const normVal = normEmpNo(empInput.value);
@@ -3685,6 +3850,7 @@
     (async function init() {
       initStaticControls(); loadLocalBackup(); await ensureDefaultAdmin(); updateDeptDatalist(); bindEvents();
       try { const s = JSON.parse(sessionStorage.getItem(SESSION_USER_KEY) || 'null'); if (s?.username && s.department) applyLoggedInUser(s); } catch {}
+      await releaseExpiredLongLeaves(todayStr());
       renderAll(); subscribeRealtimeDB();
     })();
   </script>
