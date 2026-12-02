@@ -35,6 +35,8 @@
     .org-node-box.is-root { background: #365f91; min-width: 168px; }
     .org-node-box.is-drag-over { background: #1d4ed8 !important; border-color: #34d399 !important; box-shadow: 0 0 0 4px rgba(52,211,153,.35) !important; transform: scale(1.04); }
     .org-node-box.is-dragging { opacity: .45; }
+    tr.is-wk-dragging { opacity: .45; background: #eef2ff !important; }
+    tr.is-wk-drag-over td { border-top: 2px solid #4f46e5 !important; }
   </style>
 </head>
 <body class="bg-slate-100 text-slate-800 min-h-screen antialiased">
@@ -887,7 +889,7 @@
 
     const els = new Proxy({}, { get: (_, id) => document.getElementById(id) });
     const state = {
-      teams: [], members: [], recordsMap: new Map(), customHolidays: {}, users: {}, ocrAliases: {}, currentUser: null,
+      teams: [], members: [], recordsMap: new Map(), customHolidays: {}, users: {}, ocrAliases: {}, weeklyMemberOrder: {}, currentUser: null,
       weekStartDate: '', selectedDeptFilter: 'ALL', highlightedMemberId: null,
       detailCollapsed: false, detailSearchDate: '', detailSearchDept: '', detailSearchName: '',
       selectedDetailIds: new Set(), showAllUserPasswords: false, revealedUserKeys: new Set(),
@@ -896,6 +898,7 @@
       mwYear: new Date().getFullYear(), mwMonth: new Date().getMonth() + 1, mwDeptFilter: 'ALL', mwMode: 'both',
       fbStatus: 'connecting', unsubscribers: [], confirmCallback: null,
       batchOcrMatchedIds: new Set(), batchOcrOrderList: [], batchOcrUnmatched: [],
+      draggedWeeklyMemberId: null,
       empBulkTab: 'text', empBulkMatched: new Map(), empBulkUnmatched: [],
     };
 
@@ -1206,7 +1209,59 @@
       return sortMembersByName(list);
     }
 
-    const visibleMembers = () => filterMembersByDept(state.selectedDeptFilter, state.highlightedMemberId);
+    const wkOrderScopeKey = () => {
+      const u = state.currentUser ? userKey(state.currentUser.username) : 'guest';
+      const d = state.selectedDeptFilter || 'ALL';
+      return `${u}__${d}`;
+    };
+    const sanitizeKey = (k) => String(k || '').replace(/[.#$\[\]/]+/g, '_');
+
+    function applyCustomWeeklyOrder(list) {
+      const sortedBase = sortMembersByName(list);
+      const scope = sanitizeKey(wkOrderScopeKey());
+      const ids = state.weeklyMemberOrder?.[scope]?.order;
+      if (!Array.isArray(ids) || !ids.length) return sortedBase;
+      const rank = new Map(ids.map((id, idx) => [id, idx]));
+      const basePos = new Map(sortedBase.map((m, idx) => [m.id, idx]));
+      return [...sortedBase].sort((a, b) => {
+        const ra = rank.has(a.id) ? rank.get(a.id) : Number.MAX_SAFE_INTEGER;
+        const rb = rank.has(b.id) ? rank.get(b.id) : Number.MAX_SAFE_INTEGER;
+        if (ra !== rb) return ra - rb;
+        return (basePos.get(a.id) ?? 0) - (basePos.get(b.id) ?? 0);
+      });
+    }
+
+    async function saveWeeklyMemberOrder(orderedIds) {
+      const scope = sanitizeKey(wkOrderScopeKey());
+      const payload = { scope, order: orderedIds, updatedAt: Date.now() };
+      state.weeklyMemberOrder[scope] = payload;
+      saveLocalBackup();
+      renderWeeklyGrid();
+      await syncDb(set(ref(db, `weeklyMemberOrder/${scope}`), payload), 'saveWkOrder');
+    }
+
+    async function moveWeeklyMemberByStep(memId, delta) {
+      const list = applyCustomWeeklyOrder(filterMembersByDept(state.selectedDeptFilter, state.highlightedMemberId));
+      const idx = list.findIndex((m) => m.id === memId);
+      if (idx === -1) return;
+      const targetIdx = idx + delta;
+      if (targetIdx < 0 || targetIdx >= list.length) return;
+      const next = list.map((m) => m.id);
+      const [moved] = next.splice(idx, 1);
+      next.splice(targetIdx, 0, moved);
+      await saveWeeklyMemberOrder(next);
+    }
+
+    async function resetWeeklyMemberOrder() {
+      const scope = sanitizeKey(wkOrderScopeKey());
+      if (!state.weeklyMemberOrder?.[scope]) return showToast('이미 기본 이름순입니다.', 'info');
+      delete state.weeklyMemberOrder[scope];
+      saveLocalBackup();
+      renderWeeklyGrid();
+      await syncDb(remove(ref(db, `weeklyMemberOrder/${scope}`)), 'resetWkOrder', '직원 순서가 기본 이름순으로 초기화되었습니다.', 'info');
+    }
+
+    const visibleMembers = () => applyCustomWeeklyOrder(filterMembersByDept(state.selectedDeptFilter, state.highlightedMemberId));
 
     function visibleWeekRecords() {
       const wSet = new Set(weekDatesOf(state.weekStartDate)), mSet = new Set(visibleMembers().map((m) => m.id));
@@ -1274,7 +1329,7 @@
     }
 
     function saveLocalBackup() {
-      try { localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify({ teams: state.teams, members: state.members, workRecords: Object.fromEntries(state.recordsMap), customHolidays: state.customHolidays, users: state.users, ocrAliases: state.ocrAliases, savedAt: Date.now() })); } catch {}
+      try { localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify({ teams: state.teams, members: state.members, workRecords: Object.fromEntries(state.recordsMap), customHolidays: state.customHolidays, users: state.users, ocrAliases: state.ocrAliases, weeklyMemberOrder: state.weeklyMemberOrder, savedAt: Date.now() })); } catch {}
     }
 
     function loadLocalBackup() {
@@ -1286,6 +1341,7 @@
         if (d.customHolidays) state.customHolidays = d.customHolidays;
         if (d.users) state.users = d.users;
         if (d.ocrAliases) state.ocrAliases = d.ocrAliases;
+        if (d.weeklyMemberOrder) state.weeklyMemberOrder = d.weeklyMemberOrder;
       } catch {}
     }
 
@@ -1330,6 +1386,7 @@
       });
       sub('customHolidays', (v) => { state.customHolidays = v || {}; saveLocalBackup(); renderAll(); });
       sub('ocrAliases', (v) => { state.ocrAliases = v || {}; saveLocalBackup(); updateOcrAliasUI(); });
+      sub('weeklyMemberOrder', (v) => { state.weeklyMemberOrder = v || {}; saveLocalBackup(); if (!isAdmin()) renderWeeklyGrid(); });
       sub('users', async (v) => {
         if (v) state.users = { ...state.users, ...v };
         await ensureDefaultAdmin();
@@ -1399,7 +1456,7 @@
         return `<th ${editable ? `data-batch-date="${dt}" title="클릭하여 ${dt} 부서원 일괄 입력 / 기록 삭제"` : ''} class="${bg} text-white px-2 py-2.5 text-center border-l border-white/15 ${editable ? 'cursor-pointer hover:brightness-110' : ''} transition min-w-[92px]"><div class="text-xs font-extrabold">${DAY_NAMES[dow]}요일</div><div class="text-[11px] font-semibold opacity-90 mt-0.5">${d.getMonth() + 1}/${d.getDate()}</div>${hol ? `<div class="mt-0.5 text-[10px] px-1.5 rounded bg-white/20 truncate max-w-[88px] mx-auto" title="${esc(hol)}">${esc(hol)}</div>` : ''}</th>`;
       }).join('');
       const h2 = weekDates.map((dt) => { const sp = isSpecialDay(dt); return `<th class="px-2 py-1.5 text-center text-[11px] font-extrabold border-l border-slate-200 ${sp ? 'bg-rose-50 text-rose-700' : 'bg-amber-50/80 text-amber-800'}">${sp ? '특근(h)' : '연장(h)'}</th>`; }).join('');
-      els.weeklyGridHead.innerHTML = `<tr><th rowspan="2" class="bg-slate-900 text-white px-3.5 py-2.5 text-left font-extrabold min-w-[215px] sticky left-0 z-10"><div class="flex items-center justify-between gap-2"><span>성명</span><span class="text-[10px] font-bold text-slate-300">${mNum}월 연장+특근</span></div></th>${h1}</tr><tr class="border-b border-slate-200">${h2}</tr>`;
+      els.weeklyGridHead.innerHTML = `<tr><th rowspan="2" class="bg-slate-900 text-white px-3.5 py-2.5 text-left font-extrabold min-w-[215px] sticky left-0 z-10"><div class="flex items-center justify-between gap-2"><span>성명</span><div class="flex items-center gap-1.5"><button type="button" data-wk-reset-order="true" title="직원 순서를 기본 이름순으로 초기화" class="px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-[10px] font-bold text-slate-100 transition">순서초기화</button><span class="text-[10px] font-bold text-slate-300">${mNum}월 연장+특근</span></div></div></th>${h1}</tr><tr class="border-b border-slate-200">${h2}</tr>`;
 
       if (!members.length) { els.weeklyGridBody.innerHTML = '<tr><td colspan="8" class="px-4 py-12 text-center text-slate-400 font-semibold">표시할 팀원이 없습니다. 상단 <strong>부서/조직도</strong>에서 부서와 팀원을 추가해 주세요.</td></tr>'; return; }
 
@@ -1427,7 +1484,7 @@
           }
           return `<td ${editable ? `data-cell-date="${dt}" data-cell-member="${esc(mem.id)}"` : ''} class="${bg} px-2 py-2.5 text-center border-l border-slate-200 ${editable ? 'cursor-pointer' : ''} transition align-middle">${inner}</td>`;
         }).join('');
-        return `<tr class="hover:bg-slate-50/60"><td class="px-3.5 py-2.5 bg-white sticky left-0 z-10 border-r border-slate-200"><div class="flex items-center justify-between gap-2"><div class="min-w-0"><div class="font-extrabold text-slate-900 text-xs sm:text-sm truncate">${esc(mem.name)}</div></div><span title="${mNum}월 연장 ${ms.overtime}h + 특근 ${ms.holiday}h (${ms.theme.label})" class="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-extrabold ${ms.theme.badgeCls}">${ms.totalExtra}h</span></div></td>${cells}</tr>`;
+        return `<tr data-wk-member-row="${esc(mem.id)}" data-wk-drop-row="${esc(mem.id)}" class="hover:bg-slate-50/60"><td class="px-2.5 py-2.5 bg-white sticky left-0 z-10 border-r border-slate-200"><div class="flex items-center justify-between gap-1.5"><div class="flex items-center gap-1.5 min-w-0"><span draggable="true" data-wk-drag-handle="${esc(mem.id)}" title="드래그하여 직원 순서 변경" class="cursor-grab active:cursor-grabbing text-slate-400 hover:text-indigo-600 font-bold text-xs select-none px-0.5">☰</span><div class="flex flex-col leading-none shrink-0"><button type="button" data-wk-move-up="${esc(mem.id)}" title="위로 이동" class="text-[9px] leading-none text-slate-400 hover:text-indigo-600 px-0.5">▲</button><button type="button" data-wk-move-down="${esc(mem.id)}" title="아래로 이동" class="text-[9px] leading-none text-slate-400 hover:text-indigo-600 px-0.5">▼</button></div><div class="font-extrabold text-slate-900 text-xs sm:text-sm truncate">${esc(mem.name)}</div></div><span title="${mNum}월 연장 ${ms.overtime}h + 특근 ${ms.holiday}h (${ms.theme.label})" class="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-extrabold ${ms.theme.badgeCls}">${ms.totalExtra}h</span></div></td>${cells}</tr>`;
       }).join('');
     }
 
@@ -3085,7 +3142,7 @@
       els.btnRetryFirebase.onclick = () => { subscribeRealtimeDB(); showToast('Firebase 재연결을 시도합니다.', 'info'); };
       els.btnPushLocalToFb.onclick = async () => {
         const toObj = (a) => Object.fromEntries(a.map((x) => [x.id, x]));
-        if (await syncDb(update(ref(db), { teams: toObj(state.teams), members: toObj(state.members), workRecords: Object.fromEntries(state.recordsMap), customHolidays: state.customHolidays || {}, users: state.users || {}, ocrAliases: state.ocrAliases || {} }), 'pushLocal', '로컬 데이터가 Firebase 서버에 업로드되었습니다.', 'success', 8000)) els.firebaseInfoModal.classList.add('hidden');
+        if (await syncDb(update(ref(db), { teams: toObj(state.teams), members: toObj(state.members), workRecords: Object.fromEntries(state.recordsMap), customHolidays: state.customHolidays || {}, users: state.users || {}, ocrAliases: state.ocrAliases || {}, weeklyMemberOrder: state.weeklyMemberOrder || {} }), 'pushLocal', '로컬 데이터가 Firebase 서버에 업로드되었습니다.', 'success', 8000)) els.firebaseInfoModal.classList.add('hidden');
       };
 
       // 연간 현황 컨트롤
@@ -3206,7 +3263,64 @@
       els.deptFilterTabs.onclick = (e) => { const b = e.target.closest('button[data-dept-filter]'); if (b) { state.selectedDeptFilter = b.dataset.deptFilter; state.highlightedMemberId = null; renderAll(); } };
       bindClicks(['btnClearHighlight', 'btnClearHighlightPanel'], () => { state.highlightedMemberId = null; renderAll(); });
       els.weeklyGridHead.onclick = (e) => { const th = e.target.closest('th[data-batch-date]'); if (canEditSchedule() && th) openBatchModal(th.dataset.batchDate); };
-      els.weeklyGridBody.onclick = (e) => { const td = e.target.closest('td[data-cell-date]'); if (canEditSchedule() && td) openSingleModal(td.dataset.cellDate, td.dataset.cellMember); };
+      els.weeklyGridHead.addEventListener('click', (e) => {
+        if (e.target.closest('button[data-wk-reset-order]')) {
+          e.stopPropagation();
+          resetWeeklyMemberOrder();
+        }
+      });
+      els.weeklyGridBody.onclick = (e) => {
+        const upBtn = e.target.closest('button[data-wk-move-up]');
+        if (upBtn) { e.stopPropagation(); return moveWeeklyMemberByStep(upBtn.dataset.wkMoveUp, -1); }
+        const downBtn = e.target.closest('button[data-wk-move-down]');
+        if (downBtn) { e.stopPropagation(); return moveWeeklyMemberByStep(downBtn.dataset.wkMoveDown, 1); }
+        const td = e.target.closest('td[data-cell-date]');
+        if (canEditSchedule() && td) openSingleModal(td.dataset.cellDate, td.dataset.cellMember);
+      };
+      const clearWkDragCls = () => els.weeklyGridBody.querySelectorAll('.is-wk-drag-over, .is-wk-dragging').forEach((el) => el.classList.remove('is-wk-drag-over', 'is-wk-dragging'));
+      els.weeklyGridBody.ondragstart = (e) => {
+        const handle = e.target.closest('[data-wk-drag-handle]');
+        if (!handle) return;
+        const memId = handle.dataset.wkDragHandle;
+        state.draggedWeeklyMemberId = memId;
+        const tr = handle.closest('tr[data-wk-member-row]');
+        if (tr) tr.classList.add('is-wk-dragging');
+        e.dataTransfer?.setData('text/plain', memId);
+      };
+      els.weeklyGridBody.ondragover = (e) => {
+        if (!state.draggedWeeklyMemberId) return;
+        const targetTr = e.target.closest('tr[data-wk-drop-row]');
+        if (!targetTr || targetTr.dataset.wkDropRow === state.draggedWeeklyMemberId) return;
+        e.preventDefault();
+        els.weeklyGridBody.querySelectorAll('.is-wk-drag-over').forEach((el) => { if (el !== targetTr) el.classList.remove('is-wk-drag-over'); });
+        targetTr.classList.add('is-wk-drag-over');
+      };
+      els.weeklyGridBody.ondragleave = (e) => {
+        const targetTr = e.target.closest('tr[data-wk-drop-row]');
+        if (targetTr && !targetTr.contains(e.relatedTarget)) targetTr.classList.remove('is-wk-drag-over');
+      };
+      els.weeklyGridBody.ondrop = async (e) => {
+        const targetTr = e.target.closest('tr[data-wk-drop-row]');
+        const fromId = state.draggedWeeklyMemberId;
+        state.draggedWeeklyMemberId = null;
+        clearWkDragCls();
+        if (!fromId || !targetTr) return;
+        const toId = targetTr.dataset.wkDropRow;
+        if (!toId || fromId === toId) return;
+        e.preventDefault();
+        const list = applyCustomWeeklyOrder(filterMembersByDept(state.selectedDeptFilter, state.highlightedMemberId));
+        const ids = list.map((m) => m.id);
+        const fromIdx = ids.indexOf(fromId);
+        const toIdx = ids.indexOf(toId);
+        if (fromIdx === -1 || toIdx === -1) return;
+        ids.splice(fromIdx, 1);
+        ids.splice(toIdx, 0, fromId);
+        await saveWeeklyMemberOrder(ids);
+      };
+      els.weeklyGridBody.ondragend = () => {
+        state.draggedWeeklyMemberId = null;
+        clearWkDragCls();
+      };
       els.member52hList.onclick = (e) => { const c = e.target.closest('[data-card-member]'); if (c) { state.highlightedMemberId = state.highlightedMemberId === c.dataset.cardMember ? null : c.dataset.cardMember; renderAll(); } };
       els.btnToggleDetail.onclick = () => { state.detailCollapsed = !state.detailCollapsed; renderDetailTable(); };
 
