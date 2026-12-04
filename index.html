@@ -37,6 +37,9 @@
     .org-node-box.is-dragging { opacity: .45; }
     tr.is-wk-dragging { opacity: .45; background: #eef2ff !important; }
     tr.is-wk-drag-over td { border-top: 2px solid #4f46e5 !important; }
+    tr.is-wk-drag-over-bottom td { border-bottom: 2px solid #4f46e5 !important; }
+    [data-wk-drag-handle] { touch-action: none; -webkit-user-select: none; user-select: none; }
+    .wk-touch-ghost { position: fixed; z-index: 90; pointer-events: none; transform: translate(-20%, -50%); background: #4f46e5; color: #fff; padding: 6px 12px; border-radius: 9999px; font-size: 12px; font-weight: 800; box-shadow: 0 10px 24px rgba(79,70,229,.35); white-space: nowrap; }
   </style>
 </head>
 <body class="bg-slate-100 text-slate-800 min-h-screen antialiased">
@@ -1484,7 +1487,7 @@
           }
           return `<td ${editable ? `data-cell-date="${dt}" data-cell-member="${esc(mem.id)}"` : ''} class="${bg} px-2 py-2.5 text-center border-l border-slate-200 ${editable ? 'cursor-pointer' : ''} transition align-middle">${inner}</td>`;
         }).join('');
-        return `<tr data-wk-member-row="${esc(mem.id)}" data-wk-drop-row="${esc(mem.id)}" class="hover:bg-slate-50/60"><td class="px-2.5 py-2.5 bg-white sticky left-0 z-10 border-r border-slate-200"><div class="flex items-center justify-between gap-1.5"><div class="flex items-center gap-1.5 min-w-0"><span draggable="true" data-wk-drag-handle="${esc(mem.id)}" title="드래그하여 직원 순서 변경" class="cursor-grab active:cursor-grabbing text-slate-400 hover:text-indigo-600 font-bold text-xs select-none px-0.5">☰</span><div class="flex flex-col leading-none shrink-0"><button type="button" data-wk-move-up="${esc(mem.id)}" title="위로 이동" class="text-[9px] leading-none text-slate-400 hover:text-indigo-600 px-0.5">▲</button><button type="button" data-wk-move-down="${esc(mem.id)}" title="아래로 이동" class="text-[9px] leading-none text-slate-400 hover:text-indigo-600 px-0.5">▼</button></div><div class="font-extrabold text-slate-900 text-xs sm:text-sm truncate">${esc(mem.name)}</div></div><span title="${mNum}월 연장 ${ms.overtime}h + 특근 ${ms.holiday}h (${ms.theme.label})" class="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-extrabold ${ms.theme.badgeCls}">${ms.totalExtra}h</span></div></td>${cells}</tr>`;
+        return `<tr data-wk-member-row="${esc(mem.id)}" data-wk-drop-row="${esc(mem.id)}" class="hover:bg-slate-50/60"><td class="px-2.5 py-2.5 bg-white sticky left-0 z-10 border-r border-slate-200"><div class="flex items-center justify-between gap-1.5"><div class="flex items-center gap-1.5 min-w-0"><span draggable="true" data-wk-drag-handle="${esc(mem.id)}" title="드래그하여 직원 순서 변경 (모바일 터치 지원)" class="cursor-grab active:cursor-grabbing text-slate-400 hover:text-indigo-600 font-bold text-sm select-none touch-none px-1.5 py-1 -ml-1 rounded hover:bg-indigo-50">☰</span><div class="flex flex-col leading-none shrink-0"><button type="button" data-wk-move-up="${esc(mem.id)}" title="위로 이동" class="text-[9px] leading-none text-slate-400 hover:text-indigo-600 px-0.5">▲</button><button type="button" data-wk-move-down="${esc(mem.id)}" title="아래로 이동" class="text-[9px] leading-none text-slate-400 hover:text-indigo-600 px-0.5">▼</button></div><div class="font-extrabold text-slate-900 text-xs sm:text-sm truncate">${esc(mem.name)}</div></div><span title="${mNum}월 연장 ${ms.overtime}h + 특근 ${ms.holiday}h (${ms.theme.label})" class="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-extrabold ${ms.theme.badgeCls}">${ms.totalExtra}h</span></div></td>${cells}</tr>`;
       }).join('');
     }
 
@@ -3277,7 +3280,31 @@
         const td = e.target.closest('td[data-cell-date]');
         if (canEditSchedule() && td) openSingleModal(td.dataset.cellDate, td.dataset.cellMember);
       };
-      const clearWkDragCls = () => els.weeklyGridBody.querySelectorAll('.is-wk-drag-over, .is-wk-dragging').forEach((el) => el.classList.remove('is-wk-drag-over', 'is-wk-dragging'));
+      const clearWkDragCls = () => els.weeklyGridBody.querySelectorAll('.is-wk-drag-over, .is-wk-drag-over-bottom, .is-wk-dragging').forEach((el) => el.classList.remove('is-wk-drag-over', 'is-wk-drag-over-bottom', 'is-wk-dragging'));
+      const reorderWeeklyMember = async (fromId, toId) => {
+        if (!fromId || !toId || fromId === toId) return;
+        const list = applyCustomWeeklyOrder(filterMembersByDept(state.selectedDeptFilter, state.highlightedMemberId));
+        const ids = list.map((m) => m.id);
+        const fromIdx = ids.indexOf(fromId);
+        const toIdx = ids.indexOf(toId);
+        if (fromIdx === -1 || toIdx === -1) return;
+        ids.splice(fromIdx, 1);
+        ids.splice(toIdx, 0, fromId);
+        await saveWeeklyMemberOrder(ids);
+      };
+      const markWkDropTarget = (fromId, targetTr) => {
+        els.weeklyGridBody.querySelectorAll('.is-wk-drag-over, .is-wk-drag-over-bottom').forEach((el) => {
+          if (el !== targetTr) el.classList.remove('is-wk-drag-over', 'is-wk-drag-over-bottom');
+        });
+        if (!targetTr || targetTr.dataset.wkDropRow === fromId) return;
+        const rows = [...els.weeklyGridBody.querySelectorAll('tr[data-wk-member-row]')];
+        const fromIdx = rows.findIndex((r) => r.dataset.wkMemberRow === fromId);
+        const toIdx = rows.indexOf(targetTr);
+        targetTr.classList.remove('is-wk-drag-over', 'is-wk-drag-over-bottom');
+        targetTr.classList.add(fromIdx !== -1 && fromIdx < toIdx ? 'is-wk-drag-over-bottom' : 'is-wk-drag-over');
+      };
+
+      // PC 마우스 드래그 앤 드롭
       els.weeklyGridBody.ondragstart = (e) => {
         const handle = e.target.closest('[data-wk-drag-handle]');
         if (!handle) return;
@@ -3292,12 +3319,11 @@
         const targetTr = e.target.closest('tr[data-wk-drop-row]');
         if (!targetTr || targetTr.dataset.wkDropRow === state.draggedWeeklyMemberId) return;
         e.preventDefault();
-        els.weeklyGridBody.querySelectorAll('.is-wk-drag-over').forEach((el) => { if (el !== targetTr) el.classList.remove('is-wk-drag-over'); });
-        targetTr.classList.add('is-wk-drag-over');
+        markWkDropTarget(state.draggedWeeklyMemberId, targetTr);
       };
       els.weeklyGridBody.ondragleave = (e) => {
         const targetTr = e.target.closest('tr[data-wk-drop-row]');
-        if (targetTr && !targetTr.contains(e.relatedTarget)) targetTr.classList.remove('is-wk-drag-over');
+        if (targetTr && !targetTr.contains(e.relatedTarget)) targetTr.classList.remove('is-wk-drag-over', 'is-wk-drag-over-bottom');
       };
       els.weeklyGridBody.ondrop = async (e) => {
         const targetTr = e.target.closest('tr[data-wk-drop-row]');
@@ -3305,22 +3331,70 @@
         state.draggedWeeklyMemberId = null;
         clearWkDragCls();
         if (!fromId || !targetTr) return;
-        const toId = targetTr.dataset.wkDropRow;
-        if (!toId || fromId === toId) return;
         e.preventDefault();
-        const list = applyCustomWeeklyOrder(filterMembersByDept(state.selectedDeptFilter, state.highlightedMemberId));
-        const ids = list.map((m) => m.id);
-        const fromIdx = ids.indexOf(fromId);
-        const toIdx = ids.indexOf(toId);
-        if (fromIdx === -1 || toIdx === -1) return;
-        ids.splice(fromIdx, 1);
-        ids.splice(toIdx, 0, fromId);
-        await saveWeeklyMemberOrder(ids);
+        await reorderWeeklyMember(fromId, targetTr.dataset.wkDropRow);
       };
       els.weeklyGridBody.ondragend = () => {
         state.draggedWeeklyMemberId = null;
         clearWkDragCls();
       };
+
+      // 모바일 터치 드래그 앤 드롭 (☰ 핸들)
+      let wkTouchDrag = null;
+      const cleanupWkTouchDrag = () => {
+        if (wkTouchDrag?.ghostEl) wkTouchDrag.ghostEl.remove();
+        wkTouchDrag = null;
+        clearWkDragCls();
+      };
+      els.weeklyGridBody.addEventListener('touchstart', (e) => {
+        const handle = e.target.closest('[data-wk-drag-handle]');
+        if (!handle || e.touches.length !== 1) return;
+        e.preventDefault();
+        const memId = handle.dataset.wkDragHandle;
+        const tr = handle.closest('tr[data-wk-member-row]');
+        const touch = e.touches[0];
+        if (tr) tr.classList.add('is-wk-dragging');
+        const memName = memberById(memId)?.name || '팀원';
+        const ghostEl = document.createElement('div');
+        ghostEl.className = 'wk-touch-ghost';
+        ghostEl.textContent = `☰ ${memName}`;
+        ghostEl.style.left = `${touch.clientX}px`;
+        ghostEl.style.top = `${touch.clientY}px`;
+        document.body.appendChild(ghostEl);
+        wkTouchDrag = { fromId: memId, targetId: null, ghostEl };
+      }, { passive: false });
+
+      document.addEventListener('touchmove', (e) => {
+        if (!wkTouchDrag || !e.touches.length) return;
+        e.preventDefault();
+        const touch = e.touches[0];
+        wkTouchDrag.ghostEl.style.left = `${touch.clientX}px`;
+        wkTouchDrag.ghostEl.style.top = `${touch.clientY}px`;
+
+        // 화면 상·하단 가장자리 드래그 시 자동 스크롤
+        if (touch.clientY < 80) window.scrollBy(0, -10);
+        else if (touch.clientY > window.innerHeight - 80) window.scrollBy(0, 10);
+
+        const elAtPoint = document.elementFromPoint(touch.clientX, touch.clientY);
+        const targetTr = elAtPoint?.closest('tr[data-wk-drop-row]') || null;
+        if (targetTr && targetTr.dataset.wkDropRow !== wkTouchDrag.fromId) {
+          wkTouchDrag.targetId = targetTr.dataset.wkDropRow;
+          markWkDropTarget(wkTouchDrag.fromId, targetTr);
+        } else {
+          wkTouchDrag.targetId = null;
+          els.weeklyGridBody.querySelectorAll('.is-wk-drag-over, .is-wk-drag-over-bottom').forEach((el) => el.classList.remove('is-wk-drag-over', 'is-wk-drag-over-bottom'));
+        }
+      }, { passive: false });
+
+      document.addEventListener('touchend', async () => {
+        if (!wkTouchDrag) return;
+        const { fromId, targetId } = wkTouchDrag;
+        cleanupWkTouchDrag();
+        if (fromId && targetId && fromId !== targetId) {
+          await reorderWeeklyMember(fromId, targetId);
+        }
+      });
+      document.addEventListener('touchcancel', cleanupWkTouchDrag);
       els.member52hList.onclick = (e) => { const c = e.target.closest('[data-card-member]'); if (c) { state.highlightedMemberId = state.highlightedMemberId === c.dataset.cardMember ? null : c.dataset.cardMember; renderAll(); } };
       els.btnToggleDetail.onclick = () => { state.detailCollapsed = !state.detailCollapsed; renderDetailTable(); };
 
