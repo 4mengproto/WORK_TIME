@@ -1572,7 +1572,7 @@
       els.singleStartMin.innerHTML = els.singleEndMin.innerHTML = mOpt;
       const mkBtn = (attr, vals) => vals.map((v) => `<button type="button" ${attr}="${v}" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-indigo-100 text-slate-700 hover:text-indigo-700 text-xs font-mono font-bold">${v}</button>`).join('');
       els.singleStartPresets.innerHTML = mkBtn('data-single-start', ['07:30','08:00','09:00','13:00','16:00','17:00']);
-      els.singleEndPresets.innerHTML = mkBtn('data-single-end', ['12:00','17:00','18:30','19:30','20:30','21:30','02:00','04:30','05:00']);
+      els.singleEndPresets.innerHTML = mkBtn('data-single-end', ['12:00','17:00','18:00','20:00','21:30','02:00','04:00','05:00']);
       els.batchPresets.innerHTML = [['08:00,17:00','08~17'],['08:00,19:30','08~19:30'],['08:00,20:30','08~20:30'],['08:00,21:30','08~21:30'],['17:00,02:00','야간 17~02'],['17:00,04:30','야간 17~04:30']]
         .map(([v, l]) => `<button type="button" data-batch-preset="${v}" class="px-2 py-1 rounded-lg bg-white hover:bg-indigo-100 border border-indigo-200 text-[11px] font-mono font-bold text-slate-700">${l}</button>`).join('');
     }
